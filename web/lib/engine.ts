@@ -76,9 +76,18 @@ export function eligiblePositions(
   limit: number,
 ): TraderPosition[] {
   const today = new Date().toISOString().slice(0, 10);
+  // Traders often hold both outcomes of a market (hedging or market making).
+  // Copying both is zero net exposure that pays the spread twice, so only the
+  // side they have more money on counts.
+  const bigger = new Map<string, TraderPosition>();
+  for (const p of positions) {
+    const seen = bigger.get(p.conditionId);
+    if (!seen || p.currentValue > seen.currentValue) bigger.set(p.conditionId, p);
+  }
   return positions
     .filter(
       (p) =>
+        bigger.get(p.conditionId) === p &&
         !p.redeemable &&
         p.currentValue > 0 &&
         p.curPrice >= MIN_PRICE &&

@@ -17,8 +17,8 @@ mirrors their largest positions with a budget each user sets.
   budget follows fewer traders. Each slice is split across that trader's largest positions
   by position value, dropping any that would get under $2.
 - **Scan** (`/api/cron/scan`): buys planned positions the user doesn't hold yet, and sells
-  a position once the trader exits it or leaves the top 20. Buys never pay more than about
-  10% over the price the trader's position is marked at. Sizes are set when a position is
+  a position once the trader exits it or leaves the top 20. Buys never pay more than 3%
+  (or 2¢) over the market price and skip markets with a bid-ask spread over 5¢. Sizes are set when a position is
   bought and are not rebalanced afterwards.
 - **Paper mode** (default): fills are simulated against the live order book.
 - **Live mode**: real orders are signed with the user's wallet key, which is stored

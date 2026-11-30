@@ -1,5 +1,6 @@
-const DATA_API = "https://data-api.polymarket.com";
+const DATA_API = "https://data-api.polymarket.com/v2"; // v1 was retired in November 2026
 const CLOB_API = "https://clob.polymarket.com";
+const GAMMA_API = "https://gamma-api.polymarket.com";
 
 export type Trader = { rank: number; address: string; name: string; pnl: number; volume: number };
 
@@ -40,36 +41,36 @@ export type Period = (typeof PERIODS)[number];
 
 /** The most profitable traders over the period, as shown on polymarket.com/leaderboard. */
 export async function fetchLeaderboard(period: Period, limit: number): Promise<Trader[]> {
-  const rows = (await getJson(
-    `${DATA_API}/v1/leaderboard?timePeriod=${period}&orderBy=PNL&limit=${limit}`,
-  )) as Record<string, unknown>[];
-  return rows.map((r, i) => ({
+  const res = (await getJson(
+    `${DATA_API}/leaderboard?time_period=${period}&order_by=PNL&limit=${limit}`,
+  )) as { data?: Record<string, unknown>[] };
+  return (res.data ?? []).map((r, i) => ({
     rank: i + 1,
-    address: String(r.proxyWallet).toLowerCase(),
-    name: String(r.userName || r.proxyWallet).slice(0, 40),
+    address: String(r.user_id).toLowerCase(),
+    name: String(r.user_name || r.user_id).slice(0, 40),
     pnl: Number(r.pnl) || 0,
-    volume: Number(r.vol) || 0,
+    volume: Number(r.volume) || 0,
   }));
 }
 
 /** All of a trader's open positions, largest first. Throws if the request fails. */
 export async function fetchTraderPositions(address: string): Promise<TraderPosition[]> {
-  const rows = (await getJson(
-    `${DATA_API}/positions?user=${address}&limit=500&sortBy=CURRENT&sortDirection=DESC`,
+  const res = (await getJson(
+    `${DATA_API}/positions?user=${address}&status=OPEN&limit=500&sort_by=CURRENT_VALUE&sort_direction=DESC`,
     25_000, // traders with hundreds of positions can take well over ten seconds
-  )) as Record<string, unknown>[];
-  if (!Array.isArray(rows)) throw new Error("unexpected positions payload");
-  return rows.map((r) => ({
-    asset: String(r.asset),
-    conditionId: String(r.conditionId),
+  )) as { data?: Record<string, unknown>[] };
+  if (!Array.isArray(res.data)) throw new Error("unexpected positions payload");
+  return res.data.map((r) => ({
+    asset: String(r.token_id),
+    conditionId: String(r.condition_id),
     title: String(r.title ?? "Unknown market"),
     outcome: String(r.outcome ?? ""),
-    size: Number(r.size) || 0,
-    avgPrice: Number(r.avgPrice) || 0,
-    curPrice: Number(r.curPrice) || 0,
-    currentValue: Number(r.currentValue) || 0,
+    size: Number(r.current_size) || 0,
+    avgPrice: Number(r.avg_price) || 0,
+    curPrice: Number(r.current_price) || 0,
+    currentValue: Number(r.current_value) || 0,
     redeemable: Boolean(r.redeemable),
-    endDate: r.endDate ? String(r.endDate) : undefined,
+    endDate: r.end_date ? String(r.end_date) : undefined,
   }));
 }
 
@@ -93,6 +94,33 @@ export async function fetchBook(tokenId: string): Promise<Book | null> {
     negRisk: Boolean(b.neg_risk),
     minOrderSize: Number(b.min_order_size) || 0,
   };
+}
+
+/** Midpoint price for a token, or null when there is no live order book. */
+export async function fetchMidpoint(tokenId: string): Promise<number | null> {
+  try {
+    const m = (await getJson(`${CLOB_API}/midpoint?token_id=${tokenId}`)) as Record<string, unknown>;
+    const mid = Number(m.mid);
+    return Number.isFinite(mid) && m.mid !== undefined ? mid : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Final payout per share (1 or 0) once a market has resolved, otherwise null. */
+export async function fetchResolution(conditionId: string, outcome: string): Promise<number | null> {
+  const markets = (await getJson(`${GAMMA_API}/markets?condition_ids=${conditionId}`)) as Record<string, unknown>[];
+  const m = markets?.[0];
+  if (!m || !m.closed) return null;
+  try {
+    const outcomes = JSON.parse(String(m.outcomes)) as string[];
+    const prices = (JSON.parse(String(m.outcomePrices)) as string[]).map(Number);
+    const price = prices[outcomes.indexOf(outcome)];
+    // Only trust a settled 1/0 price; anything in between is still disputed.
+    return price >= 0.99 ? 1 : price <= 0.01 ? 0 : null;
+  } catch {
+    return null;
+  }
 }
 
 export type Geo = { blocked: boolean; country: string };

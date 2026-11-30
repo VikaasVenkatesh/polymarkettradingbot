@@ -3,6 +3,8 @@ import {
   fetchBook,
   fetchGeoblock,
   fetchLeaderboard,
+  fetchMidpoint,
+  fetchResolution,
   fetchTraderPositions,
   PERIODS,
   type Period,
@@ -20,6 +22,7 @@ const MAX_PRICE = 0.95;
 // Slices smaller than these aren't worth an order, so they are folded into the rest.
 const MIN_TRADER_USD = 5;
 const MIN_POSITION_USD = 2;
+const MAX_SPREAD = 0.05;
 // No single trader gets more than this share of the budget (when there are enough traders).
 const MAX_TRADER_WEIGHT = 0.4;
 
@@ -219,7 +222,7 @@ export async function refreshLeaderboard(
 
 async function logOrder(
   userId: number,
-  side: "BUY" | "SELL",
+  side: "BUY" | "SELL" | "SETTLE",
   p: { token_id: string; title: string; outcome: string; trader_name: string },
   mode: string,
   fill: { ok: boolean; shares: number; usd: number; detail: string },
@@ -280,11 +283,22 @@ async function scanUser(
 
     const book = await fetchBook(pos.token_id);
     if (!book || !book.bids.length) {
+      // No buyers: either the market has settled, or it is just illiquid right now.
+      const payout = await fetchResolution(pos.condition_id, pos.outcome);
+      if (payout === null) continue;
+      const proceeds = pos.shares * payout;
+      // Paper positions settle at the payout; live ones still need redeeming on Polymarket.
       await q(
-        "UPDATE copied_positions SET status = 'resolved', closed_at = now() WHERE id = $1",
-        [pos.id],
+        "UPDATE copied_positions SET status = $1, closed_at = now(), proceeds_usd = proceeds_usd + $2 WHERE id = $3",
+        [mode === "paper" ? "closed" : "resolved", proceeds, pos.id],
       );
-      summary.notes.push(`${pos.title}: market resolved, redeem on Polymarket`);
+      await logOrder(settings.user_id, "SETTLE", pos, mode, {
+        ok: true,
+        shares: pos.shares,
+        usd: proceeds,
+        detail: payout ? "market resolved in our favour" : "market resolved against us",
+      });
+      if (mode === "live") summary.notes.push(`${pos.title}: resolved, redeem on Polymarket`);
       continue;
     }
     const floor = Math.max(0.01, book.bids[0].price * 0.9);
@@ -361,9 +375,12 @@ async function scanUser(
     if (usd < MIN_ORDER_USD) continue;
 
     const book = await fetchBook(position.asset);
-    if (!book || !book.asks.length) continue;
-    // Don't chase: pay at most a little over the price the trader's position is marked at.
-    const maxPrice = Math.min(0.97, position.curPrice * 1.1 + 0.01);
+    if (!book || !book.asks.length || !book.bids.length) continue;
+    // Thin markets: a wide spread means our order would move the price against us.
+    if (book.asks[0].price - book.bids[0].price > MAX_SPREAD) continue;
+    // Don't chase: pay at most 3% (or 2¢) over the price the trader's position is marked at.
+    // Anything the book can't fill under that is left unspent rather than overpaid.
+    const maxPrice = Math.min(0.97, position.curPrice + Math.max(0.02, position.curPrice * 0.03));
     const fill = await executeBuy(
       mode,
       wallet,
@@ -463,6 +480,7 @@ export async function runScan(): Promise<ScanSummary> {
       }),
     );
 
+    await endShowcaseIfDue();
     const users = await q<Settings>(
       "SELECT * FROM settings WHERE NOT paused AND budget_usd > 0",
     );
@@ -510,6 +528,7 @@ export async function runScan(): Promise<ScanSummary> {
         );
       }
     }
+    await recordSnapshots(users, positionsByTrader);
     return summary;
   } finally {
     await q(
@@ -517,4 +536,94 @@ export async function runScan(): Promise<ScanSummary> {
       [JSON.stringify(summary)],
     );
   }
+}
+
+/** Mark-to-market equity for each user: starting budget plus realized and unrealized P&L. */
+export async function computeEquity(
+  settings: Pick<Settings, "user_id" | "budget_usd" | "live">,
+  positionsByTrader: Map<string, TraderPosition[]>,
+) {
+  const mode = settings.live ? "live" : "paper";
+  const rows = await q<CopiedPosition>(
+    "SELECT * FROM copied_positions WHERE user_id = $1 AND mode = $2 AND status <> 'reset'",
+    [settings.user_id, mode],
+  );
+  const marks = new Map<string, number>();
+  for (const list of positionsByTrader.values()) for (const p of list) marks.set(p.asset, p.curPrice);
+
+  let deployed = 0;
+  let unrealized = 0;
+  let realized = 0;
+  for (const p of rows) {
+    if (p.status === "open") {
+      let mark = marks.get(p.token_id);
+      if (mark === undefined) mark = (await fetchMidpoint(p.token_id)) ?? p.cost_usd / p.shares;
+      deployed += p.cost_usd;
+      unrealized += p.shares * mark - p.cost_usd;
+    } else {
+      realized += p.proceeds_usd - p.cost_usd;
+    }
+  }
+  return { equity: settings.budget_usd + realized + unrealized, deployed, realized, unrealized };
+}
+
+async function snapshot(settings: Settings, positionsByTrader: Map<string, TraderPosition[]>) {
+  const e = await computeEquity(settings, positionsByTrader);
+  await q(
+    "INSERT INTO equity_snapshots (user_id, equity, deployed, realized, unrealized) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+    [settings.user_id, e.equity, e.deployed, e.realized, e.unrealized],
+  );
+}
+
+/** At most one equity point per user every 55 minutes. */
+async function recordSnapshots(users: Settings[], positionsByTrader: Map<string, TraderPosition[]>) {
+  for (const settings of users) {
+    const recent = await q(
+      "SELECT 1 FROM equity_snapshots WHERE user_id = $1 AND at > now() - interval '55 minutes'",
+      [settings.user_id],
+    );
+    if (!recent.length) await snapshot(settings, positionsByTrader);
+  }
+}
+
+/** Freeze the public paper run when its week is up: one final snapshot, then pause it. */
+async function endShowcaseIfDue() {
+  const [due] = await q<Settings>(
+    `SELECT s.* FROM showcase c JOIN settings s ON s.user_id = c.user_id
+     WHERE c.ends_at <= now() AND NOT s.paused`,
+  );
+  if (!due) return;
+  await snapshot(due, new Map());
+  await q("UPDATE settings SET paused = true WHERE user_id = $1", [due.user_id]);
+}
+
+/** Start (or restart) the public one-week paper run with a fresh portfolio. */
+export async function startShowcase(budget: number, days: number) {
+  const [user] = await q<{ id: number }>(
+    `INSERT INTO users (email, password_hash) VALUES ('showcase@paper.internal', '!')
+     ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id`,
+  );
+  await q("DELETE FROM copied_positions WHERE user_id = $1", [user.id]);
+  await q("DELETE FROM orders WHERE user_id = $1", [user.id]);
+  await q("DELETE FROM equity_snapshots WHERE user_id = $1", [user.id]);
+  await q(
+    `INSERT INTO settings (user_id, budget_usd, top_traders, top_positions, live, paused, weighting, period)
+     VALUES ($1, $2, 5, 3, false, false, 'profit', 'MONTH')
+     ON CONFLICT (user_id) DO UPDATE SET budget_usd = EXCLUDED.budget_usd, top_traders = 5, top_positions = 3,
+       live = false, paused = false, weighting = 'profit', period = 'MONTH'`,
+    [user.id, budget],
+  );
+  const [run] = await q<{ starts_at: string; ends_at: string }>(
+    `INSERT INTO showcase (id, user_id, budget, starts_at, ends_at)
+     VALUES (1, $1, $2, now(), now() + make_interval(days => $3))
+     ON CONFLICT (id) DO UPDATE SET user_id = EXCLUDED.user_id, budget = EXCLUDED.budget,
+       starts_at = EXCLUDED.starts_at, ends_at = EXCLUDED.ends_at
+     RETURNING starts_at, ends_at`,
+    [user.id, budget, days],
+  );
+  await q(
+    "INSERT INTO equity_snapshots (user_id, equity, deployed, realized, unrealized) VALUES ($1, $2, 0, 0, 0)",
+    [user.id, budget],
+  );
+  return { userId: user.id, ...run };
 }

@@ -35,7 +35,7 @@ export async function GET() {
       return { ...p, price, value: p.shares * price };
     });
   const realized = rows
-    .filter((p) => p.status === "closed")
+    .filter((p) => p.status === "closed" || p.status === "resolved")
     .reduce((sum, p) => sum + p.proceeds_usd - p.cost_usd, 0);
   const orders = await q("SELECT * FROM orders WHERE user_id = $1 ORDER BY created_at DESC LIMIT 40", [userId]);
 

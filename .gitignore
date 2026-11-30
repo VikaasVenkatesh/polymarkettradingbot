@@ -26,3 +26,5 @@ Thumbs.db
 
 # Environment variables (if you add any)
 .env
+# Vercel CLI link
+.vercel

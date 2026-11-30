@@ -74,3 +74,37 @@ td.wrap { min-width: 180px; }
 .auth h1 { font-size: 22px; margin-bottom: 6px; }
 .auth .card { margin-top: 18px; }
 .linkish { background: none; border: 0; color: var(--accent); padding: 0; font-weight: 500; }
+
+/* Public paper-run page */
+a.button { display: inline-block; text-decoration: none; font-weight: 600; padding: 9px 14px; border-radius: 8px; background: var(--accent); color: #fff; }
+.showcase .hero { margin: 4px 0 16px; }
+.showcase .hero h2 { font-size: 30px; font-weight: 700; margin: 10px 0 6px; letter-spacing: -.01em; }
+.showcase .hero p { max-width: 720px; }
+.progress { height: 6px; background: var(--panel-2); border-radius: 99px; margin-top: 14px; overflow: hidden; max-width: 720px; }
+.progress div { height: 100%; background: var(--accent); border-radius: 99px; }
+.chart-wrap { position: relative; margin-top: 8px; }
+.chart { width: 100%; height: auto; display: block; touch-action: none; }
+.chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart .baseline { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 4; opacity: .7; }
+.chart .axis { fill: var(--muted); font-size: 11px; }
+.chart .line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart .dot { fill: var(--accent); stroke: var(--panel); stroke-width: 2; }
+.chart .cross { stroke: var(--muted); stroke-width: 1; }
+.tip { position: absolute; top: 0; transform: translateX(-50%); background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; pointer-events: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+details { margin-top: 10px; }
+details summary { cursor: pointer; }
+details table { margin-top: 8px; max-width: 360px; }
+.split { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; margin: 14px 0; }
+.showcase > .card { margin-top: 14px; }
+.weight-row { margin-top: 10px; }
+.weight-label { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+.bar { height: 6px; background: var(--panel-2); border-radius: 99px; margin-top: 4px; overflow: hidden; }
+.bar div { height: 100%; background: var(--accent); border-radius: 99px; }
+.steps { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 8px; }
+.footnote { margin-top: 18px; }
+@media (max-width: 600px) {
+  /* The chart scales down with its viewBox; enlarge its text so it stays legible. */
+  .chart .axis { font-size: 22px; }
+  .chart .line { stroke-width: 4; }
+  .showcase .hero h2 { font-size: 26px; }
+}

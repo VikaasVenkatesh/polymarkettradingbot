@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
 type Settings = { budget_usd: number; top_traders: number; top_positions: number; live: boolean; paused: boolean; weighting: "profit" | "equal"; period: "DAY" | "WEEK" | "MONTH" | "ALL" };
@@ -62,7 +63,10 @@ function Auth({ onDone }: { onDone: () => void }) {
     <main className="auth">
       <h1>Polymarket Copy Trader</h1>
       <p className="muted">
-        Follows the week&apos;s most profitable Polymarket traders and mirrors their largest positions with a budget you set.
+        Follows Polymarket&apos;s most profitable traders and mirrors their largest positions with a budget you set.
+      </p>
+      <p className="small" style={{ marginTop: 10 }}>
+        <Link href="/showcase">Watch the live one-week paper run →</Link>
       </p>
       <form className="card" onSubmit={submit}>
         <h2>{signup ? "Create an account" : "Sign in"}</h2>
@@ -327,6 +331,7 @@ function Dashboard({ state, reload }: { state: State; reload: () => void }) {
         <h1>Polymarket Copy Trader</h1>
         <span className={`pill ${settings.live ? "live" : "paper"}`}>{settings.live ? "LIVE" : "PAPER"}</span>
         <span className={`pill ${settings.paused ? "" : "on"}`}>{settings.paused ? "PAUSED" : "RUNNING"}</span>
+        <Link className="small" href="/showcase">Public paper run</Link>
         <span className="small muted">{state.user?.email}</span>
         <button className="ghost" onClick={() => post("/api/auth", { action: "logout" }).then(reload)}>
           Sign out

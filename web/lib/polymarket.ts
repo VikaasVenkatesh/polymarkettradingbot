@@ -109,6 +109,14 @@ export async function fetchMidpoint(tokenId: string): Promise<number | null> {
 
 /** Final payout per share (1 or 0) once a market has resolved, otherwise null. */
 export async function fetchResolution(conditionId: string, outcome: string): Promise<number | null> {
+  return (await fetchResult(conditionId, outcome))?.payout ?? null;
+}
+
+/** A resolved market's payout per share for this outcome, and when it closed. */
+export async function fetchResult(
+  conditionId: string,
+  outcome: string,
+): Promise<{ payout: number; closedAt: string | null } | null> {
   const markets = (await getJson(`${GAMMA_API}/markets?condition_ids=${conditionId}&closed=true`)) as Record<string, unknown>[];
   const m = markets?.[0];
   if (!m || !m.closed) return null;
@@ -117,7 +125,10 @@ export async function fetchResolution(conditionId: string, outcome: string): Pro
     const prices = (JSON.parse(String(m.outcomePrices)) as string[]).map(Number);
     const price = prices[outcomes.indexOf(outcome)];
     // Only trust a settled 1/0 price; anything in between is still disputed.
-    return price >= 0.99 ? 1 : price <= 0.01 ? 0 : null;
+    const payout = price >= 0.99 ? 1 : price <= 0.01 ? 0 : null;
+    if (payout === null) return null;
+    const closedAt = m.closedTime ? new Date(String(m.closedTime)).toISOString() : null;
+    return { payout, closedAt };
   } catch {
     return null;
   }

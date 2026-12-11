@@ -5,6 +5,7 @@ import {
   fetchLeaderboard,
   fetchMidpoint,
   fetchResolution,
+  fetchResult,
   fetchTraderPositions,
   PERIODS,
   type Period,
@@ -660,4 +661,53 @@ export async function startShowcase(budget: number, days: number) {
     [user.id, budget],
   );
   return { userId: user.id, ...run };
+}
+
+/**
+ * After a run has ended, settle positions in markets that resolved during it and
+ * correct the final result by the difference. Positions that settle are assumed to
+ * have been carried at cost, which is how unresolved-looking markets were valued
+ * before resolutions were looked up correctly. Safe to call twice: settled
+ * positions are closed and skipped.
+ */
+export async function settleEndedShowcase() {
+  const [run] = await q<{ user_id: number; ends_at: string }>(
+    "SELECT user_id, ends_at FROM showcase WHERE id = 1 AND ends_at <= now()",
+  );
+  if (!run) return { error: "no finished run" };
+  const endsAt = new Date(run.ends_at).toISOString();
+  const open = await q<CopiedPosition>(
+    "SELECT * FROM copied_positions WHERE user_id = $1 AND mode = 'paper' AND status = 'open'",
+    [run.user_id],
+  );
+  const settled: { title: string; outcome: string; pnl: number }[] = [];
+  let delta = 0;
+  for (const pos of open) {
+    const result = await fetchResult(pos.condition_id, pos.outcome).catch(() => null);
+    if (!result || !result.closedAt || result.closedAt > endsAt) continue;
+    const proceeds = pos.shares * result.payout;
+    await q(
+      "UPDATE copied_positions SET status = 'closed', closed_at = $1, proceeds_usd = proceeds_usd + $2 WHERE id = $3",
+      [result.closedAt, proceeds, pos.id],
+    );
+    await q(
+      `INSERT INTO orders (user_id, side, token_id, title, outcome, trader_name, usd, shares, price, mode, ok, detail, created_at)
+       VALUES ($1,'SETTLE',$2,$3,$4,$5,$6,$7,$8,'paper',true,$9,$10)`,
+      [run.user_id, pos.token_id, pos.title, pos.outcome, pos.trader_name, proceeds, pos.shares, result.payout,
+        result.payout ? "market resolved in our favour" : "market resolved against us", result.closedAt],
+    );
+    delta += proceeds - pos.cost_usd;
+    settled.push({ title: pos.title, outcome: pos.outcome, pnl: proceeds - pos.cost_usd });
+  }
+  const [final] = await q<{ at: string; equity: number }>(
+    "SELECT at, equity FROM equity_snapshots WHERE user_id = $1 ORDER BY at DESC LIMIT 1",
+    [run.user_id],
+  );
+  if (final && settled.length) {
+    await q(
+      "UPDATE equity_snapshots SET equity = equity + $1, realized = realized + $1, deployed = deployed - $2 WHERE user_id = $3 AND at = $4",
+      [delta, open.filter((p) => settled.some((s) => s.title === p.title && s.outcome === p.outcome)).reduce((a, p) => a + p.cost_usd, 0), run.user_id, final.at],
+    );
+  }
+  return { settled, delta, before: final?.equity, after: final ? final.equity + delta : undefined };
 }

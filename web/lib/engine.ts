@@ -652,7 +652,7 @@ export async function startShowcase(budget: number, days: number) {
     `INSERT INTO showcase (id, user_id, budget, starts_at, ends_at)
      VALUES (1, $1, $2, now(), now() + make_interval(days => $3))
      ON CONFLICT (id) DO UPDATE SET user_id = EXCLUDED.user_id, budget = EXCLUDED.budget,
-       starts_at = EXCLUDED.starts_at, ends_at = EXCLUDED.ends_at
+       starts_at = EXCLUDED.starts_at, ends_at = EXCLUDED.ends_at, settled_delta = 0
      RETURNING starts_at, ends_at`,
     [user.id, budget, days],
   );
@@ -699,15 +699,31 @@ export async function settleEndedShowcase() {
     delta += proceeds - pos.cost_usd;
     settled.push({ title: pos.title, outcome: pos.outcome, pnl: proceeds - pos.cost_usd });
   }
-  const [final] = await q<{ at: string; equity: number }>(
-    "SELECT at, equity FROM equity_snapshots WHERE user_id = $1 ORDER BY at DESC LIMIT 1",
+  // Everything this function has settled (its settlements are logged at the market's
+  // close time, so the order and the position share a timestamp), minus what has
+  // already been applied: running it again changes nothing.
+  const [{ total }] = await q<{ total: number }>(
+    `SELECT COALESCE(SUM(p.proceeds_usd - p.cost_usd), 0)::float AS total
+     FROM copied_positions p
+     WHERE p.user_id = $1 AND p.mode = 'paper' AND p.status = 'closed' AND p.closed_at <= $2
+       AND EXISTS (SELECT 1 FROM orders o WHERE o.user_id = p.user_id AND o.side = 'SETTLE'
+                   AND o.token_id = p.token_id AND o.created_at = p.closed_at)`,
+    [run.user_id, endsAt],
+  );
+  const [{ settled_delta }] = await q<{ settled_delta: number }>("SELECT settled_delta FROM showcase WHERE id = 1");
+  const apply = total - settled_delta;
+  const [final] = await q<{ equity: number }>(
+    "SELECT equity FROM equity_snapshots WHERE user_id = $1 ORDER BY at DESC LIMIT 1",
     [run.user_id],
   );
-  if (final && settled.length) {
+  if (final && Math.abs(apply) > 1e-9) {
+    // Match the newest row in SQL: JS dates drop the microseconds Postgres stores.
     await q(
-      "UPDATE equity_snapshots SET equity = equity + $1, realized = realized + $1, deployed = deployed - $2 WHERE user_id = $3 AND at = $4",
-      [delta, open.filter((p) => settled.some((s) => s.title === p.title && s.outcome === p.outcome)).reduce((a, p) => a + p.cost_usd, 0), run.user_id, final.at],
+      `UPDATE equity_snapshots SET equity = equity + $1, realized = realized + $1
+       WHERE user_id = $2 AND at = (SELECT max(at) FROM equity_snapshots WHERE user_id = $2)`,
+      [apply, run.user_id],
     );
+    await q("UPDATE showcase SET settled_delta = $1 WHERE id = 1", [total]);
   }
-  return { settled, delta, before: final?.equity, after: final ? final.equity + delta : undefined };
+  return { settled, delta, applied: apply, before: final?.equity, after: final ? final.equity + apply : undefined };
 }

@@ -1,5 +1,5 @@
 import { q } from "@/lib/db";
-import { buildPlan, computeEquity, getLeaderboard, type CopiedPosition, type Settings } from "@/lib/engine";
+import { buildPlan, computeEquity, getLeaderboard, markPrice, type CopiedPosition, type Settings } from "@/lib/engine";
 import type { TraderPosition } from "@/lib/polymarket";
 
 // Public, read-only view of the one-week paper run. No account details are exposed.
@@ -29,10 +29,10 @@ export async function GET() {
   );
   const marks = new Map<string, number>();
   for (const c of cached) for (const p of c.data) marks.set(p.asset, p.curPrice);
-  const open = rows
+  const open = await Promise.all(rows
     .filter((p) => p.status === "open")
-    .map((p) => {
-      const price = marks.get(p.token_id) ?? p.cost_usd / p.shares;
+    .map(async (p) => {
+      const price = await markPrice(p, marks);
       return {
         title: p.title,
         outcome: p.outcome,
@@ -41,7 +41,7 @@ export async function GET() {
         value: p.shares * price,
         openedAt: p.opened_at,
       };
-    });
+    }));
   const closed = rows
     .filter((p) => p.status !== "open")
     .map((p) => ({ title: p.title, outcome: p.outcome, trader: p.trader_name, pnl: p.proceeds_usd - p.cost_usd }));

@@ -18,7 +18,12 @@ export const MAX_POSITIONS = 10;
 const MIN_ORDER_USD = 1;
 // Skip near-certain outcomes: little upside left and they are about to resolve.
 const MIN_PRICE = 0.05;
-const MAX_PRICE = 0.95;
+// Above 90¢ you risk 9+ to make 1: one surprise wipes out many small wins.
+const MAX_PRICE = 0.9;
+// No single market gets more than this share of the budget.
+const MAX_POSITION_SHARE = 0.1;
+// Skip markets that resolve further out than this: long-dated bets tie up money and barely move.
+const MAX_DAYS_TO_END = 60;
 // Slices smaller than these aren't worth an order, so they are folded into the rest.
 const MIN_TRADER_USD = 5;
 const MIN_POSITION_USD = 2;
@@ -76,6 +81,7 @@ export function eligiblePositions(
   limit: number,
 ): TraderPosition[] {
   const today = new Date().toISOString().slice(0, 10);
+  const horizon = new Date(Date.now() + MAX_DAYS_TO_END * 86_400_000).toISOString().slice(0, 10);
   // Traders often hold both outcomes of a market (hedging or market making).
   // Copying both is zero net exposure that pays the spread twice, so only the
   // side they have more money on counts.
@@ -92,7 +98,7 @@ export function eligiblePositions(
         p.currentValue > 0 &&
         p.curPrice >= MIN_PRICE &&
         p.curPrice <= MAX_PRICE &&
-        (!p.endDate || p.endDate.slice(0, 10) >= today),
+        (!p.endDate || (p.endDate.slice(0, 10) >= today && p.endDate.slice(0, 10) <= horizon)),
     )
     .sort((a, b) => b.currentValue - a.currentValue)
     .slice(0, limit);
@@ -187,7 +193,7 @@ export function buildPlan(
           usd,
           positions: picks.map((position) => ({
             position,
-            usd: (usd * position.currentValue) / total,
+            usd: Math.min((usd * position.currentValue) / total, settings.budget_usd * MAX_POSITION_SHARE),
           })),
         });
         return;
@@ -360,8 +366,12 @@ async function scanUser(
       p.trader_address,
       (deployed.get(p.trader_address) ?? 0) + p.cost_usd,
     );
+  const [{ realized }] = await q<{ realized: number }>(
+    "SELECT COALESCE(SUM(proceeds_usd - cost_usd), 0)::float AS realized FROM copied_positions WHERE user_id = $1 AND mode = $2 AND status NOT IN ('open', 'reset')",
+    [settings.user_id, mode],
+  );
   let unspent =
-    settings.budget_usd - stillOpen.reduce((sum, p) => sum + p.cost_usd, 0);
+    settings.budget_usd + realized - stillOpen.reduce((sum, p) => sum + p.cost_usd, 0);
 
   const plan = buildPlan(settings, traders, positionsByTrader);
   const targets = plan.followed.flatMap((f) =>
@@ -547,6 +557,22 @@ export async function runScan(): Promise<ScanSummary> {
   }
 }
 
+/**
+ * Price an open position: the copied trader's mark, else the order-book midpoint,
+ * else the market's final result. Cost is only the last resort, when nothing is known.
+ */
+export async function markPrice(
+  p: Pick<CopiedPosition, "token_id" | "condition_id" | "outcome" | "cost_usd" | "shares">,
+  marks: Map<string, number>,
+): Promise<number> {
+  return (
+    marks.get(p.token_id) ??
+    (await fetchMidpoint(p.token_id)) ??
+    (await fetchResolution(p.condition_id, p.outcome).catch(() => null)) ??
+    p.cost_usd / p.shares
+  );
+}
+
 /** Mark-to-market equity for each user: starting budget plus realized and unrealized P&L. */
 export async function computeEquity(
   settings: Pick<Settings, "user_id" | "budget_usd" | "live">,
@@ -565,8 +591,7 @@ export async function computeEquity(
   let realized = 0;
   for (const p of rows) {
     if (p.status === "open") {
-      let mark = marks.get(p.token_id);
-      if (mark === undefined) mark = (await fetchMidpoint(p.token_id)) ?? p.cost_usd / p.shares;
+      const mark = await markPrice(p, marks);
       deployed += p.cost_usd;
       unrealized += p.shares * mark - p.cost_usd;
     } else {

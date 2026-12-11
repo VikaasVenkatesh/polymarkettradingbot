@@ -192,7 +192,7 @@ export default function ShowcasePage() {
           <ol className="steps">
             <li><strong>Pick traders.</strong> Walk Polymarket&apos;s profit leaderboard in rank order, up to {data.strategy.maxTraders} traders. Anyone with nothing worth copying is replaced by the next.</li>
             <li><strong>Weight them.</strong> Bigger winners get a bigger share of the budget, capped at 40% each.</li>
-            <li><strong>Copy their positions.</strong> Each share is split across that trader&apos;s {data.strategy.maxPositions} largest open positions, sized by value.</li>
+            <li><strong>Copy their positions.</strong> Each share is split across that trader&apos;s {data.strategy.maxPositions} largest open positions, sized by value. Only markets that settle within 60 days and cost 90¢ or less, and no more than 10% of the budget in any one market.</li>
             <li><strong>Follow every move.</strong> Every five minutes it buys what they buy and sells when they exit.</li>
           </ol>
         </section>

@@ -11,7 +11,8 @@ mirrors their largest positions with a budget each user sets.
   list every day and the other three every Monday.
 - **Who gets copied**: traders are taken in rank order up to the user's maximum. A trader
   with no eligible positions is skipped and the next one takes their place. Outcomes priced
-  below 5¢ or above 95¢, resolved, or past their end date are not eligible.
+  below 5¢ or above 90¢, resolved, past their end date, or ending more than 60 days
+  out are not eligible. No single market gets more than 10% of the budget.
 - **Weighting**: by profit (default) or equal. No trader gets more than 40% of the budget.
   A trader whose slice would be under $5 is dropped and the rest re-weighted, so a small
   budget follows fewer traders. Each slice is split across that trader's largest positions

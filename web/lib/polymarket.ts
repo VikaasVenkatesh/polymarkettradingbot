@@ -109,7 +109,7 @@ export async function fetchMidpoint(tokenId: string): Promise<number | null> {
 
 /** Final payout per share (1 or 0) once a market has resolved, otherwise null. */
 export async function fetchResolution(conditionId: string, outcome: string): Promise<number | null> {
-  const markets = (await getJson(`${GAMMA_API}/markets?condition_ids=${conditionId}`)) as Record<string, unknown>[];
+  const markets = (await getJson(`${GAMMA_API}/markets?condition_ids=${conditionId}&closed=true`)) as Record<string, unknown>[];
   const m = markets?.[0];
   if (!m || !m.closed) return null;
   try {
